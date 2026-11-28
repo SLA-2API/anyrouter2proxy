@@ -1,0 +1,115 @@
+# AnyRouter2Proxy - Node.js SDK 模式
+# 架构: 客户端 → Python (9998/9999) → Node.js (4000) → anyrouter.top
+
+services:
+  # Node.js 代理（核心，处理 WAF 和 TLS 指纹）
+  node-proxy:
+    image: wwwzhouhui569/anyrouter-node-proxy:latest
+    container_name: anyrouter-node-proxy
+    restart: unless-stopped
+    environment:
+      - NODE_PROXY_PORT=${NODE_PROXY_PORT:-4000}
+      - ANYROUTER_BASE_URL=${ANYROUTER_BASE_URL:-https://anyrouter.top}
+    ports:
+      - "4000:4000"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:4000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    networks:
+      - anyrouter-proxy
+
+  # Anthropic 协议代理服务
+  anthropic-proxy:
+    image: wwwzhouhui569/anyrouter2proxy:latest
+    container_name: anyrouter-anthropic-proxy
+    restart: unless-stopped
+    depends_on:
+      node-proxy:
+        condition: service_healthy
+    environment:
+      - RUN_MODE=anthropic
+      - NODE_PROXY_URL=http://node-proxy:4000
+      - PORT=${PORT:-9998}
+      - HOST=${HOST:-0.0.0.0}
+      - HTTP_TIMEOUT=${HTTP_TIMEOUT:-120}
+      - DEFAULT_MAX_TOKENS=${DEFAULT_MAX_TOKENS:-8192}
+    ports:
+      - "9998:9998"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9998/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 5s
+    networks:
+      - anyrouter-proxy
+
+  # OpenAI 协议代理服务
+  openai-proxy:
+    image: wwwzhouhui569/anyrouter2proxy:latest
+    container_name: anyrouter-openai-proxy
+    restart: unless-stopped
+    depends_on:
+      node-proxy:
+        condition: service_healthy
+    environment:
+      - RUN_MODE=openai
+      - NODE_PROXY_URL=http://node-proxy:4000
+      - OPENAI_PROXY_PORT=${OPENAI_PROXY_PORT:-9999}
+      - HOST=${HOST:-0.0.0.0}
+      - HTTP_TIMEOUT=${HTTP_TIMEOUT:-120}
+      - DEFAULT_MAX_TOKENS=${DEFAULT_MAX_TOKENS:-8192}
+      - FORCE_NON_STREAM=${FORCE_NON_STREAM:-false}
+    ports:
+      - "9999:9999"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9999/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 5s
+    networks:
+      - anyrouter-proxy
+
+  # Codex Responses API 代理服务（直连 AnyRouter OpenAI 兼容端点）
+  codex-proxy:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: wwwzhouhui569/anyrouter2proxy:codex-local
+    container_name: anyrouter-codex-proxy
+    restart: unless-stopped
+    environment:
+      - RUN_MODE=codex
+      - CODEX_PROXY_PORT=${CODEX_PROXY_PORT:-9996}
+      - HOST=0.0.0.0
+      - HTTP_TIMEOUT=${HTTP_TIMEOUT:-300}
+      - ANYROUTER_OPENAI_BASE_URL=${ANYROUTER_OPENAI_BASE_URL:-https://anyrouter.top/v1}
+      - ANYROUTER_API_KEY=${ANYROUTER_API_KEY:-}
+      - PROXY_API_KEY=${PROXY_API_KEY:-}
+      - CODEX_PROXY_MODEL=${CODEX_PROXY_MODEL:-gpt-5.5}
+      - CODEX_PROXY_FORCE_MODEL=${CODEX_PROXY_FORCE_MODEL:-false}
+      - ADMIN_USERNAME=${ADMIN_USERNAME:-admin}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
+      - ADMIN_TOKEN_SECRET=${ADMIN_TOKEN_SECRET:-}
+      - ADMIN_TOKEN_TTL_SECONDS=${ADMIN_TOKEN_TTL_SECONDS:-86400}
+      - ENV_FILE_PATH=/app/config/.env
+    volumes:
+      - ${ANYROUTER_ENV_FILE:-./.env}:/app/config/.env
+    ports:
+      - "9996:9996"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9996/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 5s
+    networks:
+      - anyrouter-proxy
+
+networks:
+  anyrouter-proxy:
+    driver: bridge

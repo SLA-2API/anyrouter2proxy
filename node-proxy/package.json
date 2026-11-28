@@ -1,0 +1,13 @@
+{
+  "name": "anyrouter-node-proxy",
+  "version": "1.0.0",
+  "description": "Native Node.js proxy with ACW WAF solver and real SSE streaming",
+  "type": "module",
+  "main": "server.mjs",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "tough-cookie": "^4.1.3"
+  }
+}
