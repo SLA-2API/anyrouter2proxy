@@ -17,6 +17,7 @@ import zlib from 'zlib';
 import { CookieJar } from 'tough-cookie';
 
 const PORT = Number(process.env.NODE_PROXY_PORT || 4000);
+const HOST = process.env.NODE_PROXY_HOST || '0.0.0.0';
 const ANTHROPIC_BASE_URL = (process.env.ANYROUTER_BASE_URL || 'https://anyrouter.top').replace(/\/+$/, '');
 const UPSTREAM_TIMEOUT_MS = Number(process.env.NODE_PROXY_TIMEOUT_MS || 300000);
 const MAX_BODY_BYTES = Number(process.env.MAX_BODY_MB || 50) * 1024 * 1024;
@@ -539,7 +540,41 @@ async function handleModels(req, res) {
 }
 
 /**
- * POST /v1/messages/count_tokens：透传上游 token 计数
+ * 粗略估算 token 数：上游未实现 count_tokens 时的兜底。
+ * 英文约 4 字符/token，中日韩约 1 字符/token。
+ */
+function estimateTokens(value) {
+  if (value === null || value === undefined) return 0;
+  if (typeof value === 'string') {
+    const cjk = (value.match(/[\u3400-\u9FFF\u3040-\u30FF\uAC00-\uD7AF]/g) || []).length;
+    const rest = value.length - cjk;
+    return Math.ceil(cjk + rest / 4);
+  }
+  if (Array.isArray(value)) {
+    return value.reduce((total, item) => total + estimateTokens(item), 0);
+  }
+  if (typeof value === 'object') {
+    let total = 0;
+    for (const [key, item] of Object.entries(value)) {
+      total += estimateTokens(key);
+      total += estimateTokens(item);
+    }
+    return total;
+  }
+  return Math.ceil(String(value).length / 4);
+}
+
+function estimateRequestTokens(rawBody) {
+  try {
+    const body = JSON.parse(rawBody);
+    return estimateTokens(body);
+  } catch {
+    return estimateTokens(rawBody);
+  }
+}
+
+/**
+ * POST /v1/messages/count_tokens：优先透传上游，上游不支持时本地估算
  */
 async function handleCountTokens(req, res, rawBody) {
   const apiKey = extractApiKey(req.headers);
@@ -547,20 +582,50 @@ async function handleCountTokens(req, res, rawBody) {
     sendJson(res, 401, errorPayload('authentication_error', 'API key required'));
     return;
   }
+  const sendEstimate = (reason) => {
+    const inputTokens = estimateRequestTokens(rawBody);
+    console.log(`count_tokens 使用本地估算（${reason}）`);
+    res.writeHead(200, {
+      'Content-Type': 'application/json',
+      'x-token-count': 'estimated',
+      'x-token-count-reason': reason,
+    });
+    res.end(JSON.stringify({ input_tokens: inputTokens, estimated: true }));
+  };
+
   try {
     const url = `${ANTHROPIC_BASE_URL}/v1/messages/count_tokens`;
     const headers = buildMinimalHeaders(apiKey);
     headers['Content-Type'] = 'application/json';
     headers['Content-Length'] = Buffer.byteLength(rawBody);
     const response = await requestBuffered(url, { method: 'POST', headers }, rawBody);
+
     if (isWafChallenge(response.text)) {
-      sendJson(res, 503, errorPayload('waf_error', 'Failed to bypass WAF protection.'));
+      sendEstimate('waf');
       return;
     }
-    res.writeHead(response.status, { 'Content-Type': 'application/json' });
+    // 上游（new-api 系）未实现 count_tokens 时返回 404/405，部分中转还会直接断连
+    if (response.status === 404 || response.status === 405) {
+      sendEstimate('upstream_not_supported');
+      return;
+    }
+    // 上游返回非 JSON（例如网关错误页）时同样兜底
+    if (response.status !== 200) {
+      sendEstimate(`upstream_${response.status}`);
+      return;
+    }
+    try {
+      JSON.parse(response.text);
+    } catch {
+      sendEstimate('upstream_not_json');
+      return;
+    }
+
+    res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(response.text);
   } catch (error) {
-    sendJson(res, error.statusCode || 502, errorPayload('api_error', error.message));
+    // 上游断开连接、超时等：count_tokens 属于辅助接口，失败时降级为估算而不是让客户端报错
+    sendEstimate(error.statusCode === 504 ? 'upstream_timeout' : 'upstream_error');
   }
 }
 
@@ -620,12 +685,12 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, () => {
+server.listen(PORT, HOST, () => {
   console.log(`
 ============================================================
       AnyRouter Node.js Proxy (WAF Bypass Mode)
 ============================================================
-  代理地址: http://0.0.0.0:${PORT}
+  监听地址: http://${HOST}:${PORT}
   上游服务: ${ANTHROPIC_BASE_URL}
   流式转发: 已启用
   上游超时: ${UPSTREAM_TIMEOUT_MS}ms

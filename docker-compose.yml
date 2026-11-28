@@ -1,92 +1,33 @@
-# AnyRouter2Proxy - Node.js SDK 模式
-# 架构: 客户端 → Python (9998/9999) → Node.js (4000) → anyrouter.top
+# AnyRouter2Proxy —— 单容器一体化部署
+#
+# 一个镜像同时提供：
+#   :9996  Codex / OpenAI Responses + Web 管理端
+#   :9998  Anthropic 协议
+#   :9999  OpenAI 协议
+#   4000   仅容器内网（Node.js WAF 层）
+#
+# 使用：
+#   cp .env.example .env      # 可选，也可直接用环境变量
+#   docker compose up -d --build
+#   docker compose logs -f
 
 services:
-  # Node.js 代理（核心，处理 WAF 和 TLS 指纹）
-  node-proxy:
-    image: wwwzhouhui569/anyrouter-node-proxy:latest
-    container_name: anyrouter-node-proxy
-    restart: unless-stopped
-    environment:
-      - NODE_PROXY_PORT=${NODE_PROXY_PORT:-4000}
-      - ANYROUTER_BASE_URL=${ANYROUTER_BASE_URL:-https://anyrouter.top}
-    ports:
-      - "4000:4000"
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:4000/health"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 10s
-    networks:
-      - anyrouter-proxy
-
-  # Anthropic 协议代理服务
-  anthropic-proxy:
-    image: wwwzhouhui569/anyrouter2proxy:latest
-    container_name: anyrouter-anthropic-proxy
-    restart: unless-stopped
-    depends_on:
-      node-proxy:
-        condition: service_healthy
-    environment:
-      - RUN_MODE=anthropic
-      - NODE_PROXY_URL=http://node-proxy:4000
-      - PORT=${PORT:-9998}
-      - HOST=${HOST:-0.0.0.0}
-      - HTTP_TIMEOUT=${HTTP_TIMEOUT:-120}
-      - DEFAULT_MAX_TOKENS=${DEFAULT_MAX_TOKENS:-8192}
-    ports:
-      - "9998:9998"
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9998/health"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 5s
-    networks:
-      - anyrouter-proxy
-
-  # OpenAI 协议代理服务
-  openai-proxy:
-    image: wwwzhouhui569/anyrouter2proxy:latest
-    container_name: anyrouter-openai-proxy
-    restart: unless-stopped
-    depends_on:
-      node-proxy:
-        condition: service_healthy
-    environment:
-      - RUN_MODE=openai
-      - NODE_PROXY_URL=http://node-proxy:4000
-      - OPENAI_PROXY_PORT=${OPENAI_PROXY_PORT:-9999}
-      - HOST=${HOST:-0.0.0.0}
-      - HTTP_TIMEOUT=${HTTP_TIMEOUT:-120}
-      - DEFAULT_MAX_TOKENS=${DEFAULT_MAX_TOKENS:-8192}
-      - FORCE_NON_STREAM=${FORCE_NON_STREAM:-false}
-    ports:
-      - "9999:9999"
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9999/health"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 5s
-    networks:
-      - anyrouter-proxy
-
-  # Codex Responses API 代理服务（直连 AnyRouter OpenAI 兼容端点）
-  codex-proxy:
+  anyrouter:
     build:
       context: .
       dockerfile: Dockerfile
-    image: wwwzhouhui569/anyrouter2proxy:codex-local
-    container_name: anyrouter-codex-proxy
+      args:
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}
+        NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmmirror.com}
+    image: anyrouter2proxy:allinone
+    container_name: anyrouter-proxy
     restart: unless-stopped
     environment:
-      - RUN_MODE=codex
-      - CODEX_PROXY_PORT=${CODEX_PROXY_PORT:-9996}
-      - HOST=0.0.0.0
+      - RUN_MODE=${RUN_MODE:-all}
+      - ANYROUTER_BASE_URL=${ANYROUTER_BASE_URL:-https://anyrouter.top}
+      - NODE_PROXY_TIMEOUT_MS=${NODE_PROXY_TIMEOUT_MS:-300000}
       - HTTP_TIMEOUT=${HTTP_TIMEOUT:-300}
+      - DEFAULT_MAX_TOKENS=${DEFAULT_MAX_TOKENS:-8192}
       - ANYROUTER_OPENAI_BASE_URL=${ANYROUTER_OPENAI_BASE_URL:-https://anyrouter.top/v1}
       - ANYROUTER_API_KEY=${ANYROUTER_API_KEY:-}
       - PROXY_API_KEY=${PROXY_API_KEY:-}
@@ -96,20 +37,25 @@ services:
       - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
       - ADMIN_TOKEN_SECRET=${ADMIN_TOKEN_SECRET:-}
       - ADMIN_TOKEN_TTL_SECONDS=${ADMIN_TOKEN_TTL_SECONDS:-86400}
+      - ADMIN_LOGIN_MAX_ATTEMPTS=${ADMIN_LOGIN_MAX_ATTEMPTS:-10}
+      - ADMIN_LOGIN_WINDOW_SECONDS=${ADMIN_LOGIN_WINDOW_SECONDS:-300}
+      - MAX_BODY_MB=${MAX_BODY_MB:-50}
+      - DEBUG_REQUEST_LOG=${DEBUG_REQUEST_LOG:-false}
+      - CORS_ORIGINS=${CORS_ORIGINS:-*}
+      - FORCE_NON_STREAM=${FORCE_NON_STREAM:-false}
       - ENV_FILE_PATH=/app/config/.env
     volumes:
-      - ${ANYROUTER_ENV_FILE:-./.env}:/app/config/.env
+      # 管理端写入的 .env / 备份文件保存在宿主机 ./data 下
+      - ${ANYROUTER_DATA_DIR:-./data}:/app/config
     ports:
-      - "9996:9996"
+      - "${CODEX_PROXY_PORT:-9996}:9996"
+      - "${PORT:-9998}:9998"
+      - "${OPENAI_PROXY_PORT:-9999}:9999"
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9996/health"]
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9996/health >/dev/null && curl -fsS http://127.0.0.1:9998/health >/dev/null && curl -fsS http://127.0.0.1:9999/health >/dev/null"]
       interval: 30s
       timeout: 10s
       retries: 3
-      start_period: 5s
-    networks:
-      - anyrouter-proxy
+      start_period: 20s
 
-networks:
-  anyrouter-proxy:
-    driver: bridge
+networks: {}

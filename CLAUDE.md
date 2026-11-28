@@ -26,6 +26,10 @@ Codex 客户端 (9996)     → codex_anyrouter_proxy.py → anyrouter.top/v1（�
   不随仓库分发；不要把文档或测试写成依赖它。
 - `anthropic2openai_proxy.py` / `conf_anthropic20251212.yaml` / `*_client.py` 是遗留 LiteLLM
   实验链路，凭据全部走环境变量。
+- `docker/entrypoint.py`：单容器内的 supervisor。按 `RUN_MODE` 拉起 node/anthropic/openai/codex，
+  先等 node `/health` 就绪再启动其它服务，Python 服务崩溃自动重启，收到 SIGTERM 时优雅退出。
+- **一个镜像**：`Dockerfile` 三阶段（管理端构建 → Node 依赖 → Python 运行时），Node 二进制和
+  `node_modules` 从 node 阶段复制，最终镜像同时包含 4 个服务；4000 只绑容器内网。
 
 ## 常用命令
 
@@ -47,9 +51,15 @@ node --check node-proxy/server.mjs
 python test_openai_proxy.py                  # 需要 9999 + Node 代理已启动
 python test_agentrouter_proxy.py             # 需要 9998 + Node 代理已启动
 
-# Docker
-docker compose -f docker-compose-dev.yml up -d --build   # 开发环境
-docker compose up -d                                     # 生产镜像
+# Docker（单容器：一个镜像内含 node + 3 个 Python 代理 + 管理端）
+docker build -t anyrouter2proxy:allinone .
+docker run -d --name anyrouter -p 9996:9996 -p 9998:9998 -p 9999:9999 \
+  -v "$(pwd)/data:/app/config" anyrouter2proxy:allinone
+docker compose up -d --build                             # 等价，推荐
+docker compose -f docker-compose-dev.yml up -d --build   # 额外暴露 4000 便于调试
+
+# 本机 buildx 被沙箱限制时
+DOCKER_BUILDKIT=0 docker build -t anyrouter2proxy:allinone .
 
 # 健康检查
 curl http://localhost:4000/health

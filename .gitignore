@@ -41,3 +41,6 @@ node-proxy/node_modules/
 # 抓包文件可能含真实凭据，默认只允许脱敏后的示例
 packetcapture/*.pcap
 packetcapture/*.new.txt
+
+# Docker 单容器持久化目录（含管理端写入的 .env，禁止提交）
+data/

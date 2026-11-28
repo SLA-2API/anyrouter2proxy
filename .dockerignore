@@ -1,20 +1,35 @@
+# 版本控制与打包产物
 .git
 .gitignore
 .dockerignore
 
+# 本地配置与可能含凭据的文件
 .env
 .env.*
+!.env.example
 *.env.backup.*
+*.pem
+*.key
 
+# 抓包与日志
+packetcapture/
+*.log
+
+# Python 缓存与虚拟环境
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.venv/
+venv/
 
+# 前端依赖与已构建产物（容器内会重新构建）
 admin-ui/node_modules/
 admin-static/
 
-node-proxy/node_modules/
+# Node 依赖
 node_modules/
+node-proxy/node_modules/
 
-.venv/
-venv/
+# 文档与示例（镜像运行不需要）
+tests/
+*.md

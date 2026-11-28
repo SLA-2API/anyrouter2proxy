@@ -330,7 +330,14 @@ async def count_tokens(request: Request):
         payload = resp.json()
     except ValueError:
         raise HTTPException(status_code=502, detail="上游返回了非 JSON 响应")
-    return JSONResponse(status_code=resp.status_code, content=payload)
+
+    # 透传 token 计数来源标记（上游实现 vs 本地估算）
+    response_headers = {
+        header: resp.headers[header]
+        for header in ("x-token-count", "x-token-count-reason")
+        if header in resp.headers
+    }
+    return JSONResponse(status_code=resp.status_code, content=payload, headers=response_headers or None)
 
 
 @app.get("/v1/models")

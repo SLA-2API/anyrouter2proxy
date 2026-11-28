@@ -1,7 +1,7 @@
 FROM node:20-slim
 
 LABEL maintainer="anyrouter2proxy"
-LABEL description="AnyRouter Node.js Proxy - Anthropic SDK WAF bypass"
+LABEL description="AnyRouter Node.js Proxy - WAF bypass layer"
 
 WORKDIR /app
 
@@ -10,7 +10,7 @@ RUN apt-get update && apt-get install -y \
     && rm -rf /var/lib/apt/lists/*
 
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev
+RUN npm ci --omit=dev --no-audit --no-fund
 
 COPY server.mjs .
 

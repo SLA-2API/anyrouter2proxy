@@ -1,101 +1,29 @@
-# AnyRouter2Proxy - Node.js SDK 模式（开发环境）
-# 架构: 客户端 → Python (9998/9999) → Node.js (4000) → anyrouter.top
+# AnyRouter2Proxy —— 单容器开发环境
+#
+# 与 docker-compose.yml 使用同一个一体化镜像，只是本地构建、镜像名带 -dev，
+# 并额外把 Node.js WAF 层（4000）暴露到宿主机，方便单独调试 WAF 挑战。
+#
+# 使用：
+#   docker compose -f docker-compose-dev.yml up -d --build
+#   docker compose -f docker-compose-dev.yml logs -f
 
 services:
-  # Node.js 代理（核心，处理 WAF 和 TLS 指纹）
-  node-proxy:
+  anyrouter:
     build:
-      context: ./node-proxy
+      context: .
       dockerfile: Dockerfile
-    image: anyrouter-node-proxy:dev
-    container_name: anyrouter-node-proxy
+      args:
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}
+        NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmmirror.com}
+    image: anyrouter2proxy:allinone-dev
+    container_name: anyrouter-proxy-dev
     restart: unless-stopped
     environment:
-      - NODE_PROXY_PORT=${NODE_PROXY_PORT:-4000}
+      - RUN_MODE=${RUN_MODE:-all}
       - ANYROUTER_BASE_URL=${ANYROUTER_BASE_URL:-https://anyrouter.top}
-    ports:
-      - "4000:4000"
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:4000/health"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 10s
-    networks:
-      - anyrouter-proxy
-
-  # Anthropic 协议代理服务
-  anthropic-proxy:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    image: anyrouter2proxy:anthropic-dev
-    container_name: anyrouter-anthropic-proxy
-    restart: unless-stopped
-    depends_on:
-      node-proxy:
-        condition: service_healthy
-    environment:
-      - RUN_MODE=anthropic
-      - NODE_PROXY_URL=http://node-proxy:4000
-      - PORT=${PORT:-9998}
-      - HOST=${HOST:-0.0.0.0}
-      - HTTP_TIMEOUT=${HTTP_TIMEOUT:-120}
-      - DEFAULT_MAX_TOKENS=${DEFAULT_MAX_TOKENS:-8192}
-    ports:
-      - "9998:9998"
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9998/health"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 5s
-    networks:
-      - anyrouter-proxy
-
-  # OpenAI 协议代理服务
-  openai-proxy:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    image: anyrouter2proxy:openai-dev
-    container_name: anyrouter-openai-proxy
-    restart: unless-stopped
-    depends_on:
-      node-proxy:
-        condition: service_healthy
-    environment:
-      - RUN_MODE=openai
-      - NODE_PROXY_URL=http://node-proxy:4000
-      - OPENAI_PROXY_PORT=${OPENAI_PROXY_PORT:-9999}
-      - HOST=${HOST:-0.0.0.0}
-      - HTTP_TIMEOUT=${HTTP_TIMEOUT:-120}
-      - DEFAULT_MAX_TOKENS=${DEFAULT_MAX_TOKENS:-8192}
-      - FORCE_NON_STREAM=${FORCE_NON_STREAM:-false}
-    ports:
-      - "9999:9999"
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9999/health"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 5s
-    networks:
-      - anyrouter-proxy
-
-  # Codex Responses API 代理服务（直连 AnyRouter OpenAI 兼容端点）
-  codex-proxy:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    image: wwwzhouhui569/anyrouter2proxy:codex-local
-    container_name: anyrouter-codex-proxy
-    restart: unless-stopped
-    environment:
-      - RUN_MODE=codex
-      - CODEX_PROXY_PORT=${CODEX_PROXY_PORT:-9996}
-      - HOST=${HOST:-0.0.0.0}
+      - NODE_PROXY_TIMEOUT_MS=${NODE_PROXY_TIMEOUT_MS:-300000}
       - HTTP_TIMEOUT=${HTTP_TIMEOUT:-300}
+      - DEFAULT_MAX_TOKENS=${DEFAULT_MAX_TOKENS:-8192}
       - ANYROUTER_OPENAI_BASE_URL=${ANYROUTER_OPENAI_BASE_URL:-https://anyrouter.top/v1}
       - ANYROUTER_API_KEY=${ANYROUTER_API_KEY:-}
       - PROXY_API_KEY=${PROXY_API_KEY:-}
@@ -105,20 +33,21 @@ services:
       - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
       - ADMIN_TOKEN_SECRET=${ADMIN_TOKEN_SECRET:-}
       - ADMIN_TOKEN_TTL_SECONDS=${ADMIN_TOKEN_TTL_SECONDS:-86400}
+      - ADMIN_LOGIN_MAX_ATTEMPTS=${ADMIN_LOGIN_MAX_ATTEMPTS:-10}
+      - ADMIN_LOGIN_WINDOW_SECONDS=${ADMIN_LOGIN_WINDOW_SECONDS:-300}
+      - MAX_BODY_MB=${MAX_BODY_MB:-50}
+      - DEBUG_REQUEST_LOG=${DEBUG_REQUEST_LOG:-false}
+      - CORS_ORIGINS=${CORS_ORIGINS:-*}
+      - FORCE_NON_STREAM=${FORCE_NON_STREAM:-false}
       - ENV_FILE_PATH=/app/config/.env
+      # 开发时把 WAF 层绑到 0.0.0.0，方便宿主机直连调试
+      - NODE_PROXY_HOST=0.0.0.0
     volumes:
-      - ${ANYROUTER_ENV_FILE:-./.env}:/app/config/.env
+      - ${ANYROUTER_DATA_DIR:-./data}:/app/config
     ports:
-      - "9996:9996"
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9996/health"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 5s
-    networks:
-      - anyrouter-proxy
+      - "${NODE_PROXY_PORT:-4000}:4000"
+      - "${CODEX_PROXY_PORT:-9996}:9996"
+      - "${PORT:-9998}:9998"
+      - "${OPENAI_PROXY_PORT:-9999}:9999"
 
-networks:
-  anyrouter-proxy:
-    driver: bridge
+networks: {}

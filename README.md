@@ -327,148 +327,137 @@ Anthropic/OpenAI 转 Anthropic 的透传模式不需要在服务端配置 API Ke
 
 ---
 
-## Docker 部署
+## Docker 部署（单容器）
 
-### 镜像构建
+整个项目打包成**一个镜像**：Node.js WAF 层 + Anthropic/OpenAI/Codex 三个协议代理 + Web 管理端
+由容器内的 supervisor（`docker/entrypoint.py`）统一托管。**克隆后 build 一次，`docker run` 即可用。**
+
+| 端口 | 服务 | 是否对外 |
+|------|------|----------|
+| 9996 | Codex / OpenAI Responses + Web 管理端 `/admin` | 对外 |
+| 9998 | Anthropic 协议 `/v1/messages` | 对外 |
+| 9999 | OpenAI 协议 `/v1/chat/completions` | 对外 |
+| 4000 | Node.js WAF 层 | **仅容器内网**（开发 compose 会额外暴露） |
+
+### 方式一：docker run（最短路径）
 
 ```bash
-# 注意：下方镜像名中的 wwwzhouhui569 是原项目示例命名空间。
-# 发布到自己的仓库时，请替换为你的 Docker Hub 命名空间。
-# 构建 Codex 代理镜像（包含 admin-ui 管理端，Dockerfile 会自动执行前端构建）
-docker build -t wwwzhouhui569/anyrouter2proxy:codex-local .
+git clone https://github.com/SLA-2API/anyrouter2proxy.git
+cd anyrouter2proxy
 
-# 构建通用 Python 代理镜像（可选，用于 Anthropic/OpenAI 代理）
-docker build -t wwwzhouhui569/anyrouter2proxy:latest .
+# 一次构建
+docker build -t anyrouter2proxy:allinone .
 
-# 构建 Node.js 代理镜像
-docker build -t wwwzhouhui569/anyrouter-node-proxy:latest ./node-proxy
+# 一条命令启动全部服务
+docker run -d --name anyrouter \
+  -p 9996:9996 -p 9998:9998 -p 9999:9999 \
+  -v "$(pwd)/data:/app/config" \
+  --restart unless-stopped \
+  anyrouter2proxy:allinone
 ```
 
-构建 Codex 镜像时不需要手动执行 `cd admin-ui && npm install && npm run build`，多阶段 Dockerfile 会在镜像构建过程中自动完成管理端编译。
+`-v $(pwd)/data:/app/config` 用来持久化管理端配置：不挂载也能跑，但容器重建后管理端密码会重新生成。
 
-### Docker Compose 部署（推荐）
+首次启动会自动生成管理员密码，从日志获取：
 
 ```bash
-# 首次部署先创建宿主机 .env 文件，避免 Docker 将不存在的文件挂载成目录
-mkdir -p /home/app/anyrouter2proxy
-touch /home/app/anyrouter2proxy/.env
-chmod 600 /home/app/anyrouter2proxy/.env
-# 默认挂载当前目录的 .env；可通过 ANYROUTER_ENV_FILE 指向其它文件
-export ANYROUTER_ENV_FILE=/home/app/anyrouter2proxy/.env
+docker logs anyrouter 2>&1 | grep 自动生成管理员密码
+# 已自动生成管理员密码：xxxxxxxx
+```
 
-# 只打包并启动 Codex 代理和管理端（端口 9996）
-docker compose up -d --build codex-proxy
+然后访问 `http://<服务器IP>:9996/admin`，用 `admin` + 上面的密码登录。
 
-# 如果已经先执行过 docker build，也可以直接启动
-docker compose up -d codex-proxy
+### 方式二：docker compose（推荐生产）
 
-# 开发环境：本地构建并启动全部服务
-docker compose -f docker-compose-dev.yml up -d --build
+```bash
+git clone https://github.com/SLA-2API/anyrouter2proxy.git
+cd anyrouter2proxy
+cp .env.example .env      # 可选：填入 ANYROUTER_API_KEY / PROXY_API_KEY / ADMIN_PASSWORD
 
-# 启动全部服务
-docker compose up -d
-
-# 查看状态
-docker compose ps
-
-# 查看日志
+docker compose up -d --build
 docker compose logs -f
-
-# 停止服务
-docker compose down
 ```
 
-### Docker Run 单独运行
-
-需要先创建 Docker 网络，确保相关容器互通：
+开发环境（额外暴露 4000 便于调试 WAF 层）：
 
 ```bash
-# 创建网络
-docker network create anyrouter-proxy
-
-# 1. 启动 Node.js 代理（必须最先启动）
-docker run -d \
-  --name anyrouter-node-proxy \
-  --network anyrouter-proxy \
-  -p 4000:4000 \
-  -e NODE_PROXY_PORT=4000 \
-  -e ANYROUTER_BASE_URL=https://anyrouter.top \
-  anyrouter-node-proxy:latest
-
-# 2. 启动 Anthropic 代理
-docker run -d \
-  --name anyrouter-anthropic-proxy \
-  --network anyrouter-proxy \
-  -p 9998:9998 \
-  -e RUN_MODE=anthropic \
-  -e NODE_PROXY_URL=http://anyrouter-node-proxy:4000 \
-  -e PORT=9998 \
-  anyrouter2proxy:latest
-
-# 3. 启动 OpenAI 代理
-docker run -d \
-  --name anyrouter-openai-proxy \
-  --network anyrouter-proxy \
-  -p 9999:9999 \
-  -e RUN_MODE=openai \
-  -e NODE_PROXY_URL=http://anyrouter-node-proxy:4000 \
-  -e OPENAI_PROXY_PORT=9999 \
-  anyrouter2proxy:latest
-
-# 4. 启动 Codex Responses API 代理
-docker run -d \
-  --name anyrouter-codex-proxy \
-  --network anyrouter-proxy \
-  -p 9996:9996 \
-  -e RUN_MODE=codex \
-  -e CODEX_PROXY_PORT=9996 \
-  -e ANYROUTER_OPENAI_BASE_URL=https://anyrouter.top/v1 \
-  -e ANYROUTER_API_KEY=sk-your-anyrouter-api-key \
-  -e PROXY_API_KEY=sk-proxy-your-local-client-key \
-  -e CODEX_PROXY_MODEL=gpt-5.5 \
-  -e ADMIN_USERNAME=admin \
-  -e ADMIN_PASSWORD=REPLACE_WITH_STRONG_PASSWORD \
-  -e ADMIN_TOKEN_SECRET=change-this-random-secret \
-  -v "$(pwd)/.env:/app/config/.env" \
-  wwwzhouhui569/anyrouter2proxy:codex-local
+docker compose -f docker-compose-dev.yml up -d --build
 ```
 
-### 验证部署
+### 构建参数
+
+国内服务器默认走镜像源，可直接构建；境外服务器或用代理时覆盖即可：
 
 ```bash
-# 检查 Node.js 代理
-curl http://localhost:4000/health
+docker build -t anyrouter2proxy:allinone \
+  --build-arg PIP_INDEX_URL=https://pypi.org/simple \
+  --build-arg NPM_REGISTRY=https://registry.npmjs.org \
+  .
 
-# 检查 Anthropic 代理（含 Node.js 状态）
-curl http://localhost:9998/health
-
-# 检查 OpenAI 代理（含 Node.js 状态）
-curl http://localhost:9999/health
-
-# 检查 Codex Responses API 代理
-curl http://localhost:9996/health
-
-# 测试调用
-curl -X POST http://localhost:9999/v1/chat/completions \
-  -H "Authorization: Bearer sk-your-api-key" \
-  -H "Content-Type: application/json" \
-  -d '{"model": "claude-haiku-4-5-20251001", "messages": [{"role": "user", "content": "你好"}]}'
+# 需要代理拉基础镜像时，给 Docker 守护进程配置代理（Docker Desktop:
+# Settings → Resources → Proxies；Linux: /etc/systemd/system/docker.service.d/http-proxy.conf）
 ```
+
+Docker 版本低于 23、或 `docker build` 报 `buildx ... operation not permitted` 时，用经典构建器：
+
+```bash
+DOCKER_BUILDKIT=0 docker build -t anyrouter2proxy:allinone .
+DOCKER_BUILDKIT=0 COMPOSE_DOCKER_CLI_BUILD=0 docker compose up -d --build
+```
+
+### 只跑部分服务
+
+用 `RUN_MODE` 选择要启动的子集，可逗号组合：`all`（默认）、`node`、`anthropic`、`openai`、`codex`。
+
+```bash
+# 只跑 Codex 代理 + 管理端
+docker run -d --name anyrouter-codex -e RUN_MODE=codex \
+  -p 9996:9996 -v "$(pwd)/data:/app/config" anyrouter2proxy:allinone
+
+# 只跑 Anthropic + OpenAI（仍需 node，会自动带上）
+docker run -d --name anyrouter-api -e RUN_MODE=anthropic,openai \
+  -p 9998:9998 -p 9999:9999 -v "$(pwd)/data:/app/config" anyrouter2proxy:allinone
+```
+
+> `RUN_MODE` 里没有 `node` 而只有 Python 服务时，Python 侧会连不上 4000，请显式加上 `node`。
+
+### 验证
+
+```bash
+docker ps                                        # 状态应为 (healthy)
+curl http://localhost:9996/health                # Codex + 管理端
+curl http://localhost:9998/health                # Anthropic
+curl http://localhost:9999/health                # OpenAI
+docker logs anyrouter 2>&1 | tail -20            # 四个子进程的日志，带 [node]/[anthropic] 前缀
+```
+
+### 环境变量
+
+所有变量通过 `-e` 或 compose 的 `environment` 传入，完整列表见 [.env.example](.env.example)。最常用的几个：
+
+| 变量 | 默认值 | 说明 |
+|------|--------|------|
+| `RUN_MODE` | `all` | 启动哪些服务，逗号分隔 |
+| `ANYROUTER_BASE_URL` | `https://anyrouter.top` | Node.js 层上游 |
+| `ANYROUTER_OPENAI_BASE_URL` | `https://anyrouter.top/v1` | Codex 代理上游 |
+| `ANYROUTER_API_KEY` | 空 | 服务端上游 Key，支持逗号分隔多 Key |
+| `PROXY_API_KEY` | 空 | 对外代理 Key；配置上游 Key 时强烈建议同时配置 |
+| `ADMIN_PASSWORD` | 自动生成 | 管理端密码，留空则首次启动生成并写入 `/app/config/.env` |
+| `ADMIN_TOKEN_SECRET` | 自动生成 | 管理端 token 签名密钥 |
+| `PIP_INDEX_URL` / `NPM_REGISTRY` | 清华 / npmmirror | **构建期**参数 |
+
+> 注意：`ADMIN_PASSWORD` 是**运行期**环境变量；通过 `-e` 传入后以环境变量为准，管理端改密会写入挂载卷中的 `.env`。
 
 ### 推送镜像
 
 ```bash
-# Codex 镜像已由 docker build 直接打好标签
-# docker build -t wwwzhouhui569/anyrouter2proxy:codex-local .
+docker tag anyrouter2proxy:allinone <你的用户名>/anyrouter2proxy:latest
+docker push <你的用户名>/anyrouter2proxy:latest
 
-# 标记其他镜像
-docker tag anyrouter2proxy:latest wwwzhouhui569/anyrouter2proxy:latest
-docker tag anyrouter-node-proxy:latest wwwzhouhui569/anyrouter-node-proxy:latest
-
-# 推送到 Docker Hub
-docker push wwwzhouhui569/anyrouter2proxy:codex-local
-docker push wwwzhouhui569/anyrouter2proxy:latest
-docker push wwwzhouhui569/anyrouter-node-proxy:latest
+# 服务器上直接拉取运行，无需再 build
+docker run -d --name anyrouter -p 9996:9996 -p 9998:9998 -p 9999:9999 \
+  -v "$(pwd)/data:/app/config" --restart unless-stopped \
+  <你的用户名>/anyrouter2proxy:latest
 ```
 
 ---
@@ -601,6 +590,8 @@ Authorization: Bearer sk-proxy-your-local-client-key
 
 ```
 anyrouter2proxy/
+├── Dockerfile                          # 单容器多阶段构建（管理端 + Node 依赖 + Python 运行时）
+├── docker/entrypoint.py                # 容器内 supervisor（按 RUN_MODE 启动并看护 4 个服务）
 ├── anyrouter2anthropic.py              # Anthropic 协议代理 - Node.js 中转模式 (端口 9998)
 ├── anyrouter2openai.py                 # OpenAI 协议代理 - Node.js 中转模式 (端口 9999)
 ├── anyrouter2anthropic_agentrouter.py  # 本地私有：Anthropic 直连模式 (端口 9997，未随仓库分发)
@@ -609,9 +600,9 @@ anyrouter2proxy/
 │   ├── server.mjs                      # Node.js 代理服务 (端口 4000)
 │   ├── package.json                    # Node.js 依赖配置
 │   └── Dockerfile                      # Node.js 镜像构建文件
-├── Dockerfile                          # Python 代理镜像构建文件
-├── docker-compose.yml                  # 生产环境 Docker Compose
-├── docker-compose-dev.yml              # 开发环境 Docker Compose
+├── docker-compose.yml                  # 单容器部署（生产）
+├── docker-compose-dev.yml              # 单容器部署（开发，额外暴露 4000）
+├── tests/                              # 离线单元/接口测试（pytest）
 ├── .env.example                        # 环境变量示例
 ├── .env.agentrouter                    # 本地私有：AgentRouter 直连模式配置（未随仓库分发）
 ├── requirements.txt                    # Python 依赖
@@ -723,6 +714,25 @@ A: 上游检测到 Claude Code 的 User-Agent 但请求体不符合 Claude Code 
 ---
 
 ## 版本记录
+
+### v0.0.5 (2026-11-28)
+
+**单容器一体化部署**
+
+- **一个镜像跑全部服务**：新增 `docker/entrypoint.py` 作为容器内 supervisor，`Dockerfile` 改为
+  管理端构建 → Node 依赖 → Python 运行时三阶段，最终镜像同时包含 Node.js WAF 层（4000，仅内网）、
+  Anthropic（9998）、OpenAI（9999）、Codex + 管理端（9996）
+- **一条命令启动**：`docker build -t anyrouter2proxy:allinone .` +
+  `docker run -d -p 9996:9996 -p 9998:9998 -p 9999:9999 -v "$(pwd)/data:/app/config" anyrouter2proxy:allinone`
+- **按需启动**：新增 `RUN_MODE`（`all`/`node`/`anthropic`/`openai`/`codex`，可逗号组合），
+  子进程崩溃自动重启，Node 层未就绪时其它服务会等待
+- **配置持久化**：管理端写入的 `.env` 与备份保存在挂载的 `/app/config`，容器重建后密码不变
+- **compose 简化**：`docker-compose.yml` / `docker-compose-dev.yml` 从四服务改为单服务，
+  开发版额外暴露 4000 便于调试
+- **构建源可配**：`PIP_INDEX_URL` / `NPM_REGISTRY` 构建参数，默认清华 PyPI + npmmirror
+- **`/v1/messages/count_tokens` 兜底**：上游（new-api 系）未实现该接口时本地估算，
+  响应头 `x-token-count: estimated`，不再让客户端收到 502
+- **Node 层可绑定内网**：新增 `NODE_PROXY_HOST`，容器内默认 `127.0.0.1`，避免 WAF 层暴露
 
 ### v0.0.4 (2026-11-28)
 
